@@ -1,0 +1,8 @@
+**
+!pom.xml
+!src/
+!src/**
+!examples/
+!examples/sessions.json
+!Dockerfile
+!.dockerignore
