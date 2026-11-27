@@ -123,6 +123,22 @@ Push Git-тега `v1.0.1` дополнительно создаёт тег об
 
 ### Скачать и запустить
 
+Проверенная опубликованная сборка (доступна без авторизации):
+
+```sh
+docker pull ghcr.io/marfines/study-session-stats:1.0.0-93cce54ac269862ad0b7941c2d86eddc6046cacf
+docker run --rm ghcr.io/marfines/study-session-stats:1.0.0-93cce54ac269862ad0b7941c2d86eddc6046cacf
+```
+
+[Успешный workflow](https://github.com/Marfines/study-session-stats/actions/runs/45876563978)
+и [публичный пакет GHCR](https://github.com/users/Marfines/packages/container/package/study-session-stats).
+Digest: `sha256:13117ae590d63790a29d22f2107e1d0c77180f30762ff9b7b74e13a0a5d5ac00`.
+26.11.2026 проверены локальная multistage-сборка и CI; 27.11.2026 образ
+повторно скачан из GHCR без авторизации и успешно запущен в Docker (WSL 2).
+Проверены стандартный пример, собственный JSON, код возврата 1 для ошибочных
+данных и состав runtime-образа. Для этой версии `latest` не назначался,
+поскольку запуск выполнен из ветки `codex/docker-ghcr`.
+
 Скопируйте точный тег из успешного запуска Actions (шаг Generate tags and OCI labels)
 или со страницы Packages. Пример для Bash:
 
