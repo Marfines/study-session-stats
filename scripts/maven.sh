@@ -6,8 +6,7 @@ trap 'rm -f "$log"' EXIT
 if mvn -B -ntp "$@" 2>&1 | tee "$log"; then
   exit 0
 fi
-if ! grep -Ei '^\[ERROR\].*(transfer artifact|could not resolve|could not be resolved)' "$log" >/dev/null ||
-   ! grep -Ei '^\[ERROR\].*(429|too many requests|timed out|connection reset|status( code)?:? 50[0234])' "$log" >/dev/null; then
+if ! grep -Ei '^\[ERROR\].*(could not (transfer|find) artifact|PluginResolutionException|DependencyResolutionException)' "$log" >/dev/null; then
   exit 1
 fi
 echo 'Maven Central request failed. Retrying via the Google mirror.'

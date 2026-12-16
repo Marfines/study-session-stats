@@ -127,7 +127,7 @@ jobs:
           jq -e 'any(.Results[]?; .Class == "os-pkgs")' reports/image.json
           jq -e 'all(.Results[]?.Vulnerabilities[]?; .Severity != "CRITICAL" and .Severity != "HIGH")' reports/image.json
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && steps.build.outcome == 'success'
         with:
           name: container-tests
           path: reports/
