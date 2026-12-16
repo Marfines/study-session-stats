@@ -7,8 +7,8 @@ mkdir -p study-vm
 cd study-vm
 base=https://cloud-images.ubuntu.com/noble/current
 disk=noble-server-cloudimg-amd64.img
-curl -fsSL --retry 4 "$base/SHA256SUMS" -o sums
-curl -fsSL --retry 4 "$base/$disk" -o "$disk"
+curl -fsSL --retry 4 --max-time 60 "$base/SHA256SUMS" -o sums
+curl -fsSL --retry 3 --speed-limit 100000 --speed-time 45 --max-time 300 "$base/$disk" -o "$disk"
 awk -v f="$disk" '$2 == f || $2 == "*" f { print $1, " " f }' sums | sha256sum -c -
 qemu-img resize "$disk" 12G
 
@@ -29,7 +29,7 @@ users:
     ssh_authorized_keys:
       - $(cat "$secrets/key.pub")
 runcmd:
-  - echo "STUDY_HOST_KEY \$(cat /etc/ssh/ssh_host_ed25519_key.pub)" > /dev/ttyS0
+  - printf '\\nSTUDY_HOST_KEY %s\\n' "\$(cat /etc/ssh/ssh_host_ed25519_key.pub)" > /dev/ttyS0
 EOF
 echo "instance-id: study-$GITHUB_RUN_ID" > meta-data
 cloud-localds seed.img user-data meta-data
@@ -44,13 +44,18 @@ qemu-system-x86_64 "${accel[@]}" -m 3072 -smp 2 \
   -netdev user,id=nat,hostfwd=tcp:127.0.0.1:22022-:22,hostfwd=tcp:127.0.0.1:18080-:8080 \
   -device virtio-net-pci,netdev=nat -display none -serial file:console -monitor none \
   -daemonize -pidfile qemu.pid
-echo "Waiting for Ubuntu cloud-init on the VM"
+echo "Waiting for Ubuntu cloud-init on the VM (${accel[1]})"
 for i in {1..300}; do
-  if grep -q '^STUDY_HOST_KEY ssh-ed25519 ' console; then break; fi
+  if grep -aq 'STUDY_HOST_KEY ssh-ed25519 ' console; then break; fi
+  if (( i % 30 == 0 )); then
+    echo "Boot progress: $(wc -c <console) console bytes, $(grep -ac 'Cloud-init' console) cloud-init events"
+  fi
   sleep 2
 done
 # Trust only the key received via the local hypervisor console.
-awk '/^STUDY_HOST_KEY ssh-ed25519 / {print "[127.0.0.1]:22022", $2, $3; exit}' console > "$secrets/hosts"
+awk -F 'STUDY_HOST_KEY ' '/STUDY_HOST_KEY ssh-ed25519 / {
+  split($2,key," "); print "[127.0.0.1]:22022", key[1], key[2]; exit
+}' console > "$secrets/hosts"
 test -s "$secrets/hosts" || { echo "Guest did not report its key"; exit 1; }
 {
   echo "DEPLOY_HOST=127.0.0.1"

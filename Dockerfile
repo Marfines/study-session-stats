@@ -5,7 +5,7 @@ COPY pom.xml .
 COPY src ./src
 RUN mvn -B -ntp clean verify
 
-FROM eclipse-temurin:17-jre-noble AS runtime
+FROM eclipse-temurin:17-jre-alpine@sha256:2b4113ae80e31f103b284dd3bc3e008add670cf8555417b5b289fa1128f2f0a3 AS runtime
 WORKDIR /app
 COPY --from=build /build/target/study-session-stats.jar ./app.jar
 USER 10001:10001

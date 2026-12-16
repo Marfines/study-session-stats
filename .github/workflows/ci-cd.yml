@@ -51,6 +51,7 @@ jobs:
           jq -r '.components[] | .purl' reports/bom.json
           jq -e 'any(.components[]; .name == "error_prone_annotations")' reports/bom.json
           trivy sbom --scanners vuln --format json --output reports/sca.json reports/bom.json
+          jq -e 'any(.Results[]?; .Type == "jar")' reports/sca.json
           jq -r '[.Results[]?.Vulnerabilities[]?] | length' reports/sca.json
           jq -e 'all(.Results[]?.Vulnerabilities[]?; .Severity != "HIGH" and .Severity != "CRITICAL")' reports/sca.json
       - name: Lint Dockerfile
@@ -120,7 +121,8 @@ jobs:
         run: |
           trivy image --scanners vuln --format json --output reports/image.json "$TAG"
           jq -r '[.Results[]?.Vulnerabilities[]?] | group_by(.Severity)[] | "\(.[0].Severity): \(length)"' reports/image.json
-          jq -e 'all(.Results[]?.Vulnerabilities[]?; .Severity != "CRITICAL" or (.FixedVersion // "") == "")' reports/image.json
+          jq -e 'any(.Results[]?; .Class == "os-pkgs")' reports/image.json
+          jq -e 'all(.Results[]?.Vulnerabilities[]?; .Severity != "CRITICAL" and .Severity != "HIGH")' reports/image.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
