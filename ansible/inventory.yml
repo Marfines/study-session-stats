@@ -1,0 +1,15 @@
+---
+all:
+  children:
+    study:
+      hosts:
+        study_vm:
+          ansible_connection: ssh
+          ansible_host: "{{ lookup('env', 'DEPLOY_HOST') }}"
+          ansible_user: "{{ lookup('env', 'DEPLOY_USER') }}"
+          ansible_port: "{{ lookup('env', 'DEPLOY_PORT') | default('22', true) | int }}"
+          ansible_ssh_private_key_file: "{{ lookup('env', 'DEPLOY_KEY_FILE') }}"
+          ansible_python_interpreter: /usr/bin/python3
+          ansible_ssh_common_args: >-
+            -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes
+            -o UserKnownHostsFile={{ lookup('env', 'DEPLOY_KNOWN_HOSTS') }}

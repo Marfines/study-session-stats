@@ -1,73 +1,221 @@
-name: CI/CD
+name: Study API CI/CD
 
 on:
-  push:
   pull_request:
+  push:
+    branches: [main, codex/full-cicd]
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: study-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  build:
-    name: Build and test (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+  security:
+    name: SAST, SCA, secrets and Dockerfile
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@v6
-      - name: Set up Java and Maven cache
-        uses: actions/setup-java@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
           cache: maven
-          cache-dependency-path: pom.xml
-      - name: Build and run tests
-        run: mvn --batch-mode --no-transfer-progress clean verify
-      - name: Smoke test executable JAR
-        run: java -jar target/study-session-stats.jar examples/sessions.json
-      - name: Upload application
-        uses: actions/upload-artifact@v4
-        with:
-          name: study-session-stats-${{ matrix.os }}
-          path: target/study-session-stats.jar
-          if-no-files-found: error
-          retention-days: 30
-      - name: Upload test reports
+      - name: Install scanners
+        run: |
+          mkdir reports
+          bash scripts/tool.sh gitleaks
+          bash scripts/tool.sh hadolint
+          bash scripts/tool.sh trivy
+          pipx install semgrep==1.189.0
+      - name: Scan complete Git history
+        run: |
+          gitleaks git --log-opts=--all --redact=100 --report-format json \
+            --report-path reports/gitleaks.json .
+      - name: Analyze Java source
+        run: |
+          semgrep scan --config p/java --metrics=off --error --strict \
+            --json-output=reports/semgrep.json src/main/java
+          jq -e '.paths.scanned | length > 0' reports/semgrep.json
+      - name: Audit resolved dependencies including transitive and test scope
+        run: |
+          mvn -B -ntp org.cyclonedx:cyclonedx-maven-plugin:2.9.1:makeBom -DincludeTestScope=true
+          cp target/bom.json reports/
+          jq -r '.components[] | .purl' reports/bom.json
+          jq -e 'any(.components[]; .name == "error_prone_annotations")' reports/bom.json
+          trivy sbom --scanners vuln --format json --output reports/sca.json reports/bom.json
+          jq -r '[.Results[]?.Vulnerabilities[]?] | length' reports/sca.json
+          jq -e 'all(.Results[]?.Vulnerabilities[]?; .Severity != "HIGH" and .Severity != "CRITICAL")' reports/sca.json
+      - name: Lint Dockerfile
+        run: hadolint Dockerfile --format json > reports/hadolint.json
+      - uses: actions/upload-artifact@v4
         if: always()
-        uses: actions/upload-artifact@v4
         with:
-          name: test-reports-${{ matrix.os }}
+          name: security-reports
+          path: reports/
+          if-no-files-found: error
+
+  tests:
+    name: Unit and HTTP integration
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+      - run: mvn -B -ntp clean verify
+      - run: java -jar target/study-session-stats.jar examples/sessions.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: junit
           path: target/surefire-reports/
-          retention-days: 30
+          if-no-files-found: error
+
+  image:
+    name: Multistage build, API E2E and image scan
+    needs: [security, tests]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      tag: ${{ steps.build.outputs.tag }}
+      id: ${{ steps.build.outputs.id }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Build once and record image identity
+        id: build
+        run: |
+          mkdir reports
+          version=$(python3 -c 'import xml.etree.ElementTree as ET; print(ET.parse("pom.xml").findtext("{*}version"))')
+          tag="ghcr.io/${GITHUB_REPOSITORY,,}:$version-$GITHUB_SHA"
+          docker build --provenance=false -t "$tag" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" .
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "id=$(docker image inspect -f '{{.Id}}' "$tag")" >> "$GITHUB_OUTPUT"
+      - name: Exercise candidate API
+        env:
+          TAG: ${{ steps.build.outputs.tag }}
+        run: |
+          set -o pipefail
+          bash scripts/test-image.sh "$TAG" 2>&1 | tee reports/e2e.txt
+      - run: bash scripts/tool.sh trivy
+      - name: Audit runtime image
+        env:
+          TAG: ${{ steps.build.outputs.tag }}
+        run: |
+          trivy image --scanners vuln --format json --output reports/image.json "$TAG"
+          jq -r '[.Results[]?.Vulnerabilities[]?] | group_by(.Severity)[] | "\(.[0].Severity): \(length)"' reports/image.json
+          jq -e 'all(.Results[]?.Vulnerabilities[]?; .Severity != "CRITICAL" or (.FixedVersion // "") == "")' reports/image.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: container-tests
+          path: reports/
+          if-no-files-found: error
+      - name: Export verified candidate
+        if: github.event_name != 'pull_request'
+        env:
+          TAG: ${{ steps.build.outputs.tag }}
+        run: docker save -o candidate.tar "$TAG"
+      - uses: actions/upload-artifact@v4
+        if: github.event_name != 'pull_request'
+        with:
+          name: candidate
+          path: candidate.tar
+          retention-days: 1
+
+  publish:
+    name: Publish tested image to GHCR
+    needs: image
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/codex/full-cicd' || github.ref == 'refs/heads/main')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      ref: ${{ steps.push.outputs.ref }}
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: candidate
+      - name: Verify image ID, push and resolve registry digest
+        id: push
+        env:
+          TAG: ${{ needs.image.outputs.tag }}
+          TESTED_ID: ${{ needs.image.outputs.id }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          docker load -i candidate.tar
+          test "$(docker image inspect -f '{{.Id}}' "$TAG")" = "$TESTED_ID"
+          export DOCKER_CONFIG="$(mktemp -d)"
+          trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$TAG"
+          docker pull "$TAG"
+          test "$(docker image inspect -f '{{.Id}}' "$TAG")" = "$TESTED_ID"
+          ref=$(docker image inspect -f '{{index .RepoDigests 0}}' "$TAG")
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          printf '%s\n\n%s\n\n%s\n' "$TAG" "$ref" "$TESTED_ID" | tee -a "$GITHUB_STEP_SUMMARY"
 
   deploy:
-    name: Publish GitHub Release
-    needs: build
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: write
+    name: SSH deployment to Ubuntu VM and idempotence
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      IMAGE_REF: ${{ needs.publish.outputs.ref }}
     steps:
-      - name: Download tested JAR
-        uses: actions/download-artifact@v5
+      - uses: actions/checkout@v6
         with:
-          name: study-session-stats-ubuntu-latest
-          path: dist
-      - name: Publish release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ github.ref_name }}
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Install Ansible and hypervisor
         run: |
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" dist/*.jar --clobber
-          else
-            gh release create "$RELEASE_TAG" dist/*.jar \
-              --verify-tag --title "$RELEASE_TAG" --generate-notes
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils acl
+          python -m pip install -q ansible==15.1.0
+          ansible-playbook -i ansible/inventory.yml ansible/deploy.yml --syntax-check
+      - name: Boot a separate Linux VM and prepare its Docker Engine
+        run: bash scripts/vm.sh
+      - name: Deploy by digest twice over SSH
+        run: bash scripts/deploy.sh
+      - name: Check HTTP through the guest network from the controller
+        env:
+          BASE_URL: http://127.0.0.1:18080
+        run: |
+          set -o pipefail
+          python tests/e2e.py 2>&1 | tee reports/remote-e2e.txt
+          cat reports/idempotence.txt >> "$GITHUB_STEP_SUMMARY"
+      - name: Stop temporary guest and remove ephemeral SSH credentials
+        if: always()
+        run: |
+          pidfile="$RUNNER_TEMP/study-vm/qemu.pid"
+          if [[ -s "$pidfile" ]]; then kill "$(cat "$pidfile")"; fi
+          if [[ "$VM_SECRETS" == /dev/shm/study.* ]]; then
+            rm -f "$VM_SECRETS"/{key,key.pub,hosts}
+            rmdir "$VM_SECRETS"
           fi
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: deployment-evidence
+          path: reports/
+          if-no-files-found: error

@@ -6,3 +6,10 @@ evidence/
 __pycache__/
 .idea/
 *.iml
+.venv/
+reports/
+.env
+*.pem
+*.key
+id_ed25519*
+known_hosts

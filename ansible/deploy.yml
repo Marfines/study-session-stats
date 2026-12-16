@@ -1,0 +1,86 @@
+---
+- name: Deploy Study Session Stats on the Linux guest
+  hosts: study
+  become: true
+  gather_facts: false
+  vars:
+    image_ref: "{{ lookup('env', 'IMAGE_REF') }}"
+    api: http://127.0.0.1:8080
+  tasks:
+    - name: Require an immutable GHCR reference
+      ansible.builtin.assert:
+        that:
+          - image_ref is match('^ghcr[.]io/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$')
+
+    - name: Read boot identity of SSH target
+      ansible.builtin.slurp:
+        src: /proc/sys/kernel/random/boot_id
+      register: boot
+      no_log: true
+
+    - name: Reject deployment on the Ansible controller itself
+      ansible.builtin.assert:
+        that:
+          - (boot.content | b64decode | trim) != lookup('file', '/proc/sys/kernel/random/boot_id')
+        success_msg: Guest and controller have different kernel boot IDs
+
+    - name: Pull specified digest and reconcile one container
+      community.docker.docker_container:
+        name: study-session-stats
+        image: "{{ image_ref }}"
+        pull: missing
+        image_name_mismatch: ignore
+        state: started
+        restart_policy: unless-stopped
+        published_ports:
+          - "8080:8080"
+        read_only: true
+        tmpfs:
+          - /tmp:rw,noexec,nosuid,size=32m
+        cap_drop:
+          - ALL
+        security_opts:
+          - no-new-privileges
+      register: app
+
+    - name: Inspect the downloaded image
+      community.docker.docker_image_info:
+        name: "{{ image_ref }}"
+      register: installed
+
+    - name: Verify the running container image and published digest
+      ansible.builtin.assert:
+        that:
+          - installed.images | length == 1
+          - image_ref in installed.images[0].RepoDigests
+          - app.container.Image == installed.images[0].Id
+          - app.container.State.Running
+
+    - name: Wait for HTTP readiness on the guest
+      ansible.builtin.uri:
+        url: "{{ api }}/health"
+        status_code: 200
+      register: health
+      retries: 20
+      delay: 2
+      until: health.status == 200 and health.json.status == 'ok'
+
+    - name: Check totals on the guest
+      ansible.builtin.uri:
+        url: "{{ api }}/api/summary"
+        method: POST
+        body_format: json
+        body: "{{ lookup('file', playbook_dir + '/../examples/sessions.json') | from_json }}"
+        status_code: 200
+      register: summary
+      failed_when: >-
+        summary.status != 200 or
+        summary.json != {'sessions': 4, 'totalMinutes': 175,
+                         'bySubject': {'Java': 105, 'Git': 30, 'CI/CD': 40}}
+
+    - name: Print non-sensitive deployment evidence
+      ansible.builtin.debug:
+        msg:
+          - "Container ID = {{ app.container.Id }}"
+          - "Image = {{ image_ref }}"
+          - "HTTP {{ summary.status }} = {{ summary.json | to_json }}"
