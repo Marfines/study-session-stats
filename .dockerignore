@@ -3,3 +3,7 @@
 !pom.xml
 !src/
 !src/**
+!scripts/
+scripts/*
+!scripts/maven.sh
+!scripts/mirror.xml

@@ -28,6 +28,9 @@ jobs:
           distribution: temurin
           java-version: '17'
           cache: maven
+          cache-dependency-path: |
+            pom.xml
+            .github/workflows/ci-cd.yml
       - name: Install scanners
         run: |
           mkdir reports
@@ -46,7 +49,7 @@ jobs:
           jq -e '.paths.scanned | length > 0' reports/semgrep.json
       - name: Audit resolved dependencies including transitive and test scope
         run: |
-          mvn -B -ntp org.cyclonedx:cyclonedx-maven-plugin:2.9.1:makeBom -DincludeTestScope=true
+          bash scripts/maven.sh org.cyclonedx:cyclonedx-maven-plugin:2.9.1:makeBom -DincludeTestScope=true
           cp target/bom.json reports/
           jq -r '.components[] | .purl' reports/bom.json
           jq -e 'any(.components[]; .name == "error_prone_annotations")' reports/bom.json
@@ -76,7 +79,7 @@ jobs:
           distribution: temurin
           java-version: '17'
           cache: maven
-      - run: mvn -B -ntp clean verify
+      - run: bash scripts/maven.sh clean verify
       - run: java -jar target/study-session-stats.jar examples/sessions.json
       - uses: actions/upload-artifact@v4
         if: always()
